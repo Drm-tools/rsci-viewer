@@ -6,7 +6,8 @@ neither demultiplexed nor decoded: only the sizes of its streams are shown.
 
 ## Build
 
-Needs CMake 3.19, a C++17 compiler, and Qt 6.2 or later with the Charts module.
+Needs CMake 3.19, a C++17 compiler, and Qt 6.2 or later with the Charts module. The tests
+also need Python 3.9, because the simulator generates their packets during the build.
 
     sudo apt install cmake g++ qt6-base-dev qt6-charts-dev      # Debian, Ubuntu
     cmake -S . -B build
@@ -80,8 +81,8 @@ in `*ptr`, and the tags are read accordingly:
 | 4.0 | V3.1.1 (2010) | adds mode E and `rsnr`; `rafs` with up to 40 units (CELP, HVXC) |
 | 5.0 | V4.1.1, V4.1.2, V4.2.1 (2015-2016) | `rafs`: 17 added if some xHE-AAC units are unknown |
 
-`tools/rsci_sim.py --revision 3.0` sends packets of another revision. `tests/data` has one of
-each, from a receiver with negative latitude and longitude.
+`tools/rsci_sim.py --revision 3.0` sends packets of another revision. The tests decode one
+of each, from a receiver with negative latitude and longitude.
 
 Known limits and interpretations:
 

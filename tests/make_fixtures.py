@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Writes tests/data: packets of tools/rsci_sim.py, each with a 32-bit length in front.
+"""Writes test packets of tools/rsci_sim.py, each with a 32-bit length in front.
+
+The build runs this: make_fixtures.py OUTPUT_DIRECTORY
 
 af_*, fec_*, pft_*  one packet per robustness mode, whole and as fragments
 rev_*               one packet per RSCI revision, from a receiver in the south and west
@@ -11,6 +13,7 @@ import sys
 import types
 
 here = pathlib.Path(__file__).resolve().parent
+output = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(here.parent / "tools"))
 sys.dont_write_bytecode = True
 import rsci_sim as sim  # noqa: E402
@@ -28,10 +31,10 @@ def packet(**options):
 
 
 def write(name, items):
-    (here / "data" / f"{name}.bin").write_bytes(b"".join(struct.pack(">I", len(i)) + i for i in items))
+    (output / f"{name}.bin").write_bytes(b"".join(struct.pack(">I", len(i)) + i for i in items))
 
 
-(here / "data").mkdir(exist_ok=True)
+output.mkdir(parents=True, exist_ok=True)
 for mode in "BDE":
     af = packet(mode=mode)
     write(f"af_{mode}", [af])

@@ -54,9 +54,22 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
   find_package(Qt6 COMPONENTS Test)
-  if(Qt6Test_FOUND)
-    add_executable(tst_rsci tests/tst_rsci.cpp)
+  find_package(Python3 3.9 COMPONENTS Interpreter)
+  if(Qt6Test_FOUND AND Python3_Interpreter_FOUND)
+    # The simulator writes the packets that the tests decode. This runs when they are
+    # missing, or when one of the two scripts has changed.
+    set(test_data ${CMAKE_CURRENT_BINARY_DIR}/test-data)
+    add_custom_command(OUTPUT ${test_data}/stamp
+      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/make_fixtures.py ${test_data}
+      COMMAND ${CMAKE_COMMAND} -E touch ${test_data}/stamp
+      DEPENDS tests/make_fixtures.py tools/rsci_sim.py
+      COMMENT "Generating test packets"
+      VERBATIM)
+    add_executable(tst_rsci tests/tst_rsci.cpp ${test_data}/stamp)
+    target_compile_definitions(tst_rsci PRIVATE TEST_DATA_DIR="${test_data}")
     target_link_libraries(tst_rsci PRIVATE rsci Qt6::Test)
     add_test(NAME rsci COMMAND tst_rsci)
+  else()
+    message(STATUS "Tests are not built: they need Qt6 Test and Python 3.9")
   endif()
 endif()

@@ -15,7 +15,7 @@ using dcp::DcpDecoder;
 
 static QList<QByteArray> load(const QString &name)
 {
-    QFile f(QFINDTESTDATA("data/" + name + ".bin"));
+    QFile f(QStringLiteral(TEST_DATA_DIR "/%1.bin").arg(name));
     if (!f.open(QIODevice::ReadOnly))
         return {};
     const QByteArray all = f.readAll();

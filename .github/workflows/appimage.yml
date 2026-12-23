@@ -32,7 +32,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates cmake curl file git ninja-build \
-            libgl-dev libqt6charts6-dev qmake6 qt6-base-dev qt6-base-dev-tools
+            libgl-dev libqt6charts6-dev python3 qmake6 qt6-base-dev qt6-base-dev-tools
 
       - uses: actions/checkout@v7
 
