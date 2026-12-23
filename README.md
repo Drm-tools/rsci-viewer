@@ -36,7 +36,12 @@ output to this computer and port. If two receivers send to the same port, choose
 | Signal | Spectrum (`rpsd`), impulse response (`rpir`), pilots and channel response (`rpil`) |
 | History | WMER, MER, SNR, level, delay windows, Doppler, audio errors; 2 min to 1 h |
 | Multiplex | Services, streams and all SDC data entities |
-| Tags | Every tag of the last packet, decoded and as bytes, and a message log |
+| Tags | Every tag of the last packet with its description, decoded and as bytes, and a message log |
+| Control | Commands to the receiver (RX_CTRL) |
+
+Commands go by UDP to the address that the shown packets come from, to the port that you set
+in the *Control* tab, and from the port that the viewer listens on. RSCI has no
+acknowledgement, so the tab shows next to each command what the receiver reports.
 
 What a receiver sends depends on its RSCI profile. Spectrum and impulse response need
 profile A, D or G; pilots need profile D.
@@ -48,6 +53,7 @@ synchronisation, or that no packets arrived.
 
     python3 tools/rsci_sim.py                              # mode B, profile D, simulated
     python3 tools/rsci_sim.py --pft --fec 3 --loss 5       # fragments, FEC, 5 % loss
+    python3 tools/rsci_sim.py --control-port 50001         # obeys the Control tab
     python3 tools/rsci_sim.py --mode E                     # DRM+
 
 ## Specifications
@@ -68,4 +74,6 @@ Known limits and interpretations:
 - Dream's `rnip` (32 instead of 40 bits) and its own `Bint` tag are understood.
 - Dream writes `ract` the other way round from ETSI, so *State* can read "deactivated" for a
   running Dream receiver. Dream also loses the sign of MER values between -1 and 0 dB.
-- The viewer only listens. It sends no control commands (RX_CTRL).
+- The text of ETSI TS 102 349 that was used does not say which tags must accompany a command.
+  Like Dream, the viewer sends `*ptr` and the command. `ralc` (allowed commands) is shown as
+  raw flags only and does not disable any command.

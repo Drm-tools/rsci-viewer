@@ -9,13 +9,17 @@ namespace {
 constexpr size_t MaxSources = 32;
 constexpr qint64 SourceSilentMs = 3000;
 
+// IPv4 senders arrive as ::ffff:a.b.c.d on a socket that is open for both protocols.
+QHostAddress senderAddress(const QNetworkDatagram &d)
+{
+    bool mapped = false;
+    const quint32 v4 = d.senderAddress().toIPv4Address(&mapped);
+    return mapped ? QHostAddress(v4) : d.senderAddress();
+}
+
 QString sourceName(const QNetworkDatagram &d)
 {
-    QHostAddress a = d.senderAddress();
-    bool mapped = false;
-    const quint32 v4 = a.toIPv4Address(&mapped);
-    if (mapped)
-        a = QHostAddress(v4);
+    const QHostAddress a = senderAddress(d);
     return a.protocol() == QAbstractSocket::IPv6Protocol
         ? QStringLiteral("[%1]:%2").arg(a.toString()).arg(d.senderPort())
         : QStringLiteral("%1:%2").arg(a.toString()).arg(d.senderPort());
@@ -108,6 +112,26 @@ dcp::DcpStats UdpReceiver::currentStats() const
     return last == m_sources.end() ? dcp::DcpStats() : last->second.dcp.stats();
 }
 
+QHostAddress UdpReceiver::currentAddress() const
+{
+    const auto it = m_sources.find(m_current);
+    return isListening() && it != m_sources.end() ? it->second.address : QHostAddress();
+}
+
+bool UdpReceiver::sendToCurrent(quint16 port, const QByteArray &datagram, QString *error)
+{
+    const QHostAddress address = currentAddress();
+    if (address.isNull()) {
+        *error = tr("no receiver");
+        return false;
+    }
+    if (m_socket.writeDatagram(datagram, address, port) != datagram.size()) {
+        *error = m_socket.errorString();
+        return false;
+    }
+    return true;
+}
+
 void UdpReceiver::readDatagrams()
 {
     while (m_socket.hasPendingDatagrams()) {
@@ -125,6 +149,7 @@ void UdpReceiver::readDatagrams()
             emit sourcesChanged();
         }
         Source &source = m_sources[name];
+        source.address = senderAddress(datagram);
         const auto packets = source.dcp.feed(datagram.data(), now);
         if (!packets.empty() && !source.valid) {
             source.valid = true;

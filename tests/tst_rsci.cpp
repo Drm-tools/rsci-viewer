@@ -1,6 +1,9 @@
 #include "dcp/Crc.h"
 #include "dcp/DcpDecoder.h"
+#include "dcp/DcpEncoder.h"
+#include "rsci/RsciControl.h"
 #include "rsci/RsciDecoder.h"
+#include "rsci/TagInfo.h"
 
 #include <QFile>
 #include <QtEndian>
@@ -184,6 +187,47 @@ private slots:
     {
         QVERIFY(decode(tag("rnip", "03E880F680")).tags[0].summary.contains("1000.5 Hz, ISR -9.5 dB"));
         QVERIFY(decode(tag("rnip", "03E8F680")).tags[0].summary.contains("1000.0 Hz, ISR -9.5 dB")); // Dream
+    }
+
+    void commands_data()
+    {
+        QTest::addColumn<QByteArray>("tag");
+        QTest::addColumn<QByteArray>("value");
+        QTest::addColumn<QByteArray>("expected");
+        namespace c = rsci::control;
+        const auto row = [](const char *name, const c::Command &command, const char *expected) {
+            QTest::newRow(name) << command.tag << command.value << QByteArray::fromHex(expected);
+        };
+        row("on", c::activate(true), "63616374 00000008 31");
+        row("6095 kHz", c::frequency(6095000), "63667265 00000020 005D0098");
+        row("top frequency", c::frequency(0xFFFFFFFF), "63667265 00000020 FFFFFFFF");
+        row("DRM+", c::demodulation("drm+"), "63646D6F 00000020 64726D2B");
+        row("10.5 kHz at most", c::bandwidth(10.5, false), "63627773 00000010 0A80");
+        row("20 kHz at least", c::bandwidth(20, true), "63627767 00000010 1400");
+        row("service 3", c::service(3), "63736572 00000008 03");
+        row("IQ start", c::recordIq(true), "63726563 00000020 69715F31");
+        row("record D stop", c::recordProfile('D', false), "63726563 00000020 73746430");
+        row("no output", c::profile('0'), "6370726F 00000008 30");
+    }
+    void commands()
+    {
+        QFETCH(QByteArray, tag);
+        QFETCH(QByteArray, value);
+        QFETCH(QByteArray, expected);
+        QCOMPARE(dcp::tagItem(tag, value), expected);
+        DcpDecoder d;
+        const auto out = d.feed(rsci::control::packet({tag, value}, 9, 5, 0), 0);
+        QCOMPARE(out.size(), size_t(1));
+        QCOMPARE(int(out[0].seq), 9);
+        QCOMPARE(out[0].payload, QByteArray::fromHex("2A707472 00000040 52534349 0005 0000") + expected);
+    }
+
+    void everyTagHasADescription()
+    {
+        for (const auto &t : decode(load("af_B").value(0).mid(10)).tags)
+            QVERIFY2(!rsci::tagDescription(t.name).isEmpty(), t.name.constData());
+        QCOMPARE(rsci::tagDescription("rdel"), QString("Delay window"));
+        QVERIFY(rsci::tagDescription("????").isEmpty());
     }
 
     void wholeFrame_data()

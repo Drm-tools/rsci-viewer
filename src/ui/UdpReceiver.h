@@ -31,6 +31,9 @@ public:
     // An empty name selects automatically: the current sender for as long as it is active.
     void selectSource(const QString &name);
     dcp::DcpStats currentStats() const;
+    QHostAddress currentAddress() const; // null if there is no sender or no open socket
+    // Sends from the listening port, so that a receiver can tell who is asking.
+    bool sendToCurrent(quint16 port, const QByteArray &datagram, QString *error);
 
 signals:
     void frameReceived(const rsci::Frame &frame);
@@ -41,6 +44,7 @@ private:
     struct Source {
         dcp::DcpDecoder dcp;
         rsci::RsciDecoder rsci;
+        QHostAddress address;
         qint64 lastMs = 0;
         bool valid = false; // has sent at least one good packet
     };

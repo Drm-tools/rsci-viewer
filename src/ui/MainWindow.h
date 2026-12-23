@@ -1,10 +1,12 @@
 #pragma once
 #include "UdpReceiver.h"
+#include "rsci/RsciControl.h"
 
 #include <QMainWindow>
 #include <QTimer>
 #include <optional>
 
+class ControlView;
 class CurvePlot;
 class HistoryPlot;
 class MultiplexView;
@@ -42,6 +44,7 @@ private:
     void showFrame();
     void showTags();
     void updateSources();
+    void sendCommand(const rsci::control::Command &command, const QString &text);
     void clearAll();
     void log(const QString &text);
 
@@ -67,6 +70,8 @@ private:
     HistoryPlot *m_quality, *m_level, *m_delay, *m_doppler, *m_audio;
     std::vector<HistoryPlot *> m_histories;
     MultiplexView *m_multiplex;
+    ControlView *m_control;
+    quint16 m_controlSeq = 0;
     QTableWidget *m_tagTable;
     QPlainTextEdit *m_tagHex, *m_log;
 };

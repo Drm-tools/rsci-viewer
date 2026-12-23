@@ -1,7 +1,9 @@
 #include "MainWindow.h"
+#include "ControlView.h"
 #include "MultiplexView.h"
 #include "PlotView.h"
 #include "StatusPanel.h"
+#include "rsci/TagInfo.h"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -67,6 +69,9 @@ MainWindow::MainWindow(const Options &options, QWidget *parent) : QMainWindow(pa
     m_multiplex = new MultiplexView;
     m_tabs->addTab(m_multiplex, tr("Multiplex"));
     m_tabs->addTab(buildTagTab(), tr("Tags"));
+    m_control = new ControlView;
+    m_tabs->addTab(m_control, tr("Control"));
+    connect(m_control, &ControlView::sendRequested, this, &MainWindow::sendCommand);
     setCentralWidget(m_tabs);
 
     m_status = new StatusPanel;
@@ -89,6 +94,7 @@ MainWindow::MainWindow(const Options &options, QWidget *parent) : QMainWindow(pa
     QSettings settings;
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     m_port->setValue(options.port ? *options.port : settings.value(QStringLiteral("port"), 50000).toInt());
+    m_control->setPort(settings.value(QStringLiteral("controlPort"), 50001).toInt());
     // An address on the command line describes the whole endpoint, so do not mix in saved parts.
     const bool given = options.port || !options.group.isEmpty() || !options.interfaceAddress.isEmpty();
     m_group->setText(given ? options.group : settings.value(QStringLiteral("group")).toString());
@@ -225,8 +231,11 @@ QWidget *MainWindow::buildHistoryTab()
 QWidget *MainWindow::buildTagTab()
 {
     const QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    m_tagTable = new QTableWidget(0, 3);
-    m_tagTable->setHorizontalHeaderLabels({tr("Tag"), tr("Bits"), tr("Value")});
+    m_tagTable = new QTableWidget(0, 4);
+    m_tagTable->setHorizontalHeaderLabels({tr("Tag"), tr("Description"), tr("Bits"), tr("Value")});
+    m_tagTable->setColumnWidth(0, 60);
+    m_tagTable->setColumnWidth(1, 310);
+    m_tagTable->setColumnWidth(2, 60);
     m_tagTable->horizontalHeader()->setStretchLastSection(true);
     m_tagTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_tagTable->verticalHeader()->hide();
@@ -366,6 +375,9 @@ void MainWindow::refresh()
     if (m_state->text() != state)
         m_state->setText(state);
     m_status->setStale(!m_haveFrame || age > StaleMs);
+    m_control->setStale(!m_haveFrame || age > StaleMs);
+    // Also for a silent receiver: a command may be what makes it send again.
+    m_control->setTarget(m_receiver.currentAddress());
 
     if (m_frozen)
         return;
@@ -383,6 +395,7 @@ void MainWindow::showFrame()
 {
     const rsci::Frame &f = m_frame;
     m_status->showFrame(f);
+    m_control->showFrame(f);
 
     if (f.spectrum) {
         std::vector<QPointF> points;
@@ -449,8 +462,8 @@ void MainWindow::showTags()
     int match = -1;
     for (int row = 0; row < int(tags.size()); ++row) {
         const rsci::Tag &t = tags[size_t(row)];
-        const QStringList texts{QString::fromLatin1(t.name), QString::number(t.bits), t.summary};
-        for (int c = 0; c < 3; ++c) {
+        const QStringList texts{QString::fromLatin1(t.name), rsci::tagDescription(t.name), QString::number(t.bits), t.summary};
+        for (int c = 0; c < texts.size(); ++c) {
             QTableWidgetItem *item = m_tagTable->item(row, c);
             if (!item)
                 m_tagTable->setItem(row, c, item = new QTableWidgetItem);
@@ -473,6 +486,18 @@ void MainWindow::showTags()
     }
 }
 
+void MainWindow::sendCommand(const rsci::control::Command &command, const QString &text)
+{
+    // Same RSCI revision as the receiver, or the current one if it is not known.
+    const bool known = m_haveFrame && m_frame.protocol == QLatin1String("RSCI");
+    const QByteArray datagram = rsci::control::packet(command, m_controlSeq++, known ? m_frame.major : 5, known ? m_frame.minor : 0);
+    const QString address = m_receiver.currentAddress().toString();
+    const quint16 port = quint16(m_control->port());
+    const QString what = tr("%1 (%2) to %3 port %4").arg(QString::fromLatin1(command.tag), text, address).arg(port);
+    QString error;
+    m_control->log(m_receiver.sendToCurrent(port, datagram, &error) ? tr("Sent %1").arg(what) : tr("Could not send %1: %2").arg(what, error));
+}
+
 void MainWindow::clearAll()
 {
     m_haveFrame = false;
@@ -481,6 +506,7 @@ void MainWindow::clearAll()
     m_lastProblem.clear();
     m_status->clear();
     m_multiplex->clear();
+    m_control->clearReported();
     m_spectrum->clear();
     m_impulse->clear();
     m_response->clear();
@@ -500,6 +526,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("port"), m_port->value());
+    settings.setValue(QStringLiteral("controlPort"), m_control->port());
     settings.setValue(QStringLiteral("group"), m_group->text().trimmed());
     settings.setValue(QStringLiteral("interface"), m_interface->currentData().toString());
     QMainWindow::closeEvent(e);

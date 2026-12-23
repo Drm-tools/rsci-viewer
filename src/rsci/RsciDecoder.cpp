@@ -228,6 +228,8 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
         } else if (n == "rgps") {
             if ((good = bool(f.gps = decodeGps(v))))
                 out = gpsText(*f.gps);
+        } else if (n == "ralc") {
+            out = QStringLiteral("flags ") + hex(v);
         } else if (n == "rdmo") {
             f.demodulation = out = ascii(v);
         } else if (n == "rfre") {

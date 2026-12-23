@@ -6,6 +6,7 @@ shares no code with the viewer, so each checks the other's reading of the specs.
 
   rsci_sim.py                                   AF packets to 127.0.0.1:50000
   rsci_sim.py --pft --fec 3 --loss 5            fragments with FEC, 5 % lost
+  rsci_sim.py --control-port 50001              obey commands sent to that port
   rsci_sim.py --mode E --host 239.1.2.3         DRM+ to a multicast group
 """
 import argparse
@@ -246,20 +247,63 @@ def impulse(ch):
     return fixed(start) + fixed(end) + bytes(out)
 
 
-def build(frame, t, ch, a):
+class Receiver:
+    """The settings that RX_CTRL commands change."""
+
+    def __init__(self, a):
+        mode_e = a.mode == "E"
+        self.frequency = 87500000 if mode_e else 6095000
+        self.demodulation = b"drm+" if mode_e else b"drm_"
+        self.bandwidth = 100 * 256 if mode_e else 10 * 256
+        self.service = 0
+        self.active = b"1"
+        self.profile = a.profile
+
+    def command(self, packet):
+        size = struct.unpack(">I", packet[2:6])[0] if len(packet) >= 12 else -1
+        if packet[:2] != b"AF" or len(packet) != size + 12 or crc16(packet[:-2]) != packet[-2:]:
+            print("control: bad packet", packet.hex(" "))
+            return
+        pos = 10
+        while pos + 8 <= len(packet) - 2:
+            name, bits = packet[pos:pos + 4], struct.unpack(">I", packet[pos + 4:pos + 8])[0]
+            value = packet[pos + 8:pos + 8 + (bits + 7) // 8]
+            pos += 8 + len(value)
+            print("control:", name.decode("latin1"), value.hex(" "), flush=True)
+            if name == b"cfre":
+                self.frequency = struct.unpack(">I", value)[0]
+            elif name == b"cdmo":
+                self.demodulation = value
+            elif name in (b"cbws", b"cbwg"):
+                filters = [int(k * 256) for k in (4.5, 5, 9, 10, 18, 20, 100)]
+                wanted = struct.unpack(">h", value)[0]
+                if name == b"cbws":
+                    self.bandwidth = max([f for f in filters if f <= wanted], default=filters[0])
+                else:
+                    self.bandwidth = min([f for f in filters if f >= wanted], default=filters[-1])
+            elif name == b"cser":
+                self.service = value[0]
+            elif name == b"cact":
+                self.active = value
+            elif name == b"cpro":
+                self.profile = value[:1].decode("latin1")
+
+
+def build(frame, t, ch, a, rx=None):
+    rx = rx or Receiver(a)
     mode_e = a.mode == "E"
     occupancy = CARRIERS[a.mode][7]
     streams = [(0, 1155), (0, 90)]
-    ok = ch.synced
+    ok = ch.synced and rx.active == b"1" and rx.demodulation.startswith(b"drm")
     n = lambda name, value: tag(name, value if ok else b"")
     clock = time.time()
     c = time.gmtime(clock)
     out = tag("*ptr", b"RSCI" + struct.pack(">HH", 5, 0)) + tag("dlfc", struct.pack(">I", frame))
-    out += tag("rpro", a.profile.encode())
+    out += tag("rpro", rx.profile.encode())
     out += tag("fmjd", struct.pack(">II", 40587 + int(clock // 86400), int(clock % 86400 * 10000)))
-    out += tag("rinf", b"sim_010100000001") + tag("ract", b"1")
-    out += tag("rdmo", b"drm+" if mode_e else b"drm_") + tag("rfre", struct.pack(">I", 87500000 if mode_e else 6095000))
-    out += tag("rbw_", struct.pack(">H", 100 * 256 if mode_e else 10 * 256)) + tag("rser", b"\x00")
+    out += tag("rinf", b"sim_010100000001") + tag("ract", rx.active)
+    out += tag("rdmo", rx.demodulation) + tag("rfre", struct.pack(">I", rx.frequency))
+    out += tag("rbw_", struct.pack(">H", rx.bandwidth)) + tag("rser", bytes([rx.service]))
     out += tag("rdbv", b"".join(fixed(38 + ch.fade - (0 if ok else 30) + random.gauss(0, 0.4)) for _ in range(4)))
     out += tag("rsta", bytes([0 if ok else 1] * 4))
     out += n("rsnr", fixed(ch.snr)) + n("rwmf", fixed(ch.snr - 0.8)) + n("rwmm", fixed(ch.snr - 1.6)) + n("rmer", fixed(ch.snr - 3))
@@ -270,18 +314,18 @@ def build(frame, t, ch, a):
         bad = [random.random() < max(0, (17 - ch.snr) / 12) for _ in range(10)]
         out += n("rafs", bytes([10]) + int("".join(str(int(b)) for b in bad) + "0" * 30, 2).to_bytes(5, "big"))
     out += n("robm", bytes(["ABCDE".index(a.mode)]))
-    if a.profile != "B":
+    if rx.profile != "B":
         super_frame = 4 if mode_e else 3
         out += n("fac_", fac(frame, mode_e, occupancy)) + n("sdci", b"\x01" + multiplex_body(streams))
         out += tag("sdc_", sdc(frame // super_frame, 70, streams) if ok and frame % super_frame == 0 else b"")
-    if a.profile in "AD":
+    if rx.profile in "AD":
         out += tag("rpsd", spectrum(ch, a.mode)) + n("rpir", impulse(ch))
         out += tag("rgps", struct.pack(">BBhBHhBHhBBBBHBBHH", 1, 9, 47, 29, 0x8000, 19, 2, 0x4000, 110, 0,
                                        c.tm_hour, c.tm_min, c.tm_sec, c.tm_year, c.tm_mon, c.tm_mday, 0, 0xFFFF))
         if ok:
             for i, (x, y) in enumerate(streams):
                 out += tag("str%d" % i, random.randbytes(x + y))
-    if a.profile == "D":
+    if rx.profile == "D":
         out += n("rpil", pilots(ch, a.mode))
     return out
 
@@ -291,6 +335,7 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--interface", help="local address of the interface for multicast")
     p.add_argument("--port", type=int, default=50000)
+    p.add_argument("--control-port", type=int, help="receive RX_CTRL commands on this port")
     p.add_argument("--mode", choices="ABCDE", default="B", help="robustness mode")
     p.add_argument("--profile", choices="ABCD", default="D", help="RSCI profile")
     p.add_argument("--pft", action="store_true", help="send PFT fragments instead of whole AF packets")
@@ -308,13 +353,28 @@ def main():
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
     if a.interface:
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(a.interface))
+    rx = Receiver(a)
+    control = None
+    if a.control_port:
+        control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        control.bind(("", a.control_port))
+        control.setblocking(False)
     period = 0.1 if a.mode == "E" else 0.4
     ch = Channel(a.mode == "E")
     begin = time.monotonic()
     frame = 0
     while not a.count or frame < a.count:
+        while control:
+            try:
+                rx.command(control.recv(2048))
+            except BlockingIOError:
+                break
         ch.update(a.start + frame * period)
-        packet = af_packet(build(frame, a.start + frame * period, ch, a), frame)
+        if rx.profile == "0":  # output switched off
+            frame += 1
+            time.sleep(max(0, begin + frame * period / a.speed - time.monotonic()))
+            continue
+        packet = af_packet(build(frame, a.start + frame * period, ch, a, rx), frame)
         for datagram in (pft_fragments(packet, frame, a.mtu, a.fec) if a.pft else [packet]):
             if random.uniform(0, 100) >= a.loss:
                 s.sendto(datagram, (a.host, a.port))

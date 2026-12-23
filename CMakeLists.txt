@@ -16,9 +16,12 @@ add_library(rsci STATIC
   src/dcp/Crc.h src/dcp/Crc.cpp
   src/dcp/ReedSolomon.h src/dcp/ReedSolomon.cpp
   src/dcp/DcpDecoder.h src/dcp/DcpDecoder.cpp
+  src/dcp/DcpEncoder.h src/dcp/DcpEncoder.cpp
   src/rsci/BitReader.h
   src/rsci/DrmChannels.h src/rsci/DrmChannels.cpp
-  src/rsci/RsciDecoder.h src/rsci/RsciDecoder.cpp)
+  src/rsci/RsciControl.h src/rsci/RsciControl.cpp
+  src/rsci/RsciDecoder.h src/rsci/RsciDecoder.cpp
+  src/rsci/TagInfo.h src/rsci/TagInfo.cpp)
 target_include_directories(rsci PUBLIC src)
 target_link_libraries(rsci PUBLIC Qt6::Core)
 
@@ -28,6 +31,7 @@ add_executable(rsci-viewer
   src/ui/PlotView.h src/ui/PlotView.cpp
   src/ui/StatusPanel.h src/ui/StatusPanel.cpp
   src/ui/MultiplexView.h src/ui/MultiplexView.cpp
+  src/ui/ControlView.h src/ui/ControlView.cpp
   src/ui/MainWindow.h src/ui/MainWindow.cpp)
 target_link_libraries(rsci-viewer PRIVATE rsci Qt6::Widgets Qt6::Network Qt6::Charts)
 set_target_properties(rsci-viewer PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
