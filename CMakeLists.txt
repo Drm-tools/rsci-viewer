@@ -42,6 +42,10 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS rsci-viewer BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(UNIX AND NOT APPLE)
+  install(FILES packaging/rsci-viewer.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  install(FILES packaging/rsci-viewer.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

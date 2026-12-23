@@ -1,0 +1,118 @@
+name: AppImage
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The tools are AppImages themselves; containers have no FUSE to mount them.
+  APPIMAGE_EXTRACT_AND_RUN: 1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # An AppImage needs at least the glibc of the system that built it, so this is
+    # the oldest Ubuntu with Qt 6. It is a container because GitHub is retiring the
+    # ubuntu-22.04 runner.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl file git ninja-build \
+            libgl-dev libqt6charts6-dev qmake6 qt6-base-dev qt6-base-dev-tools
+
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Download packaging tools
+        run: |
+          mkdir -p tools-bin && cd tools-bin
+          base=https://github.com
+          curl -fsSL --retry 3 -o linuxdeploy-x86_64.AppImage \
+            $base/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          curl -fsSL --retry 3 -o linuxdeploy-plugin-qt-x86_64.AppImage \
+            $base/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage
+          curl -fsSL --retry 3 -o runtime-x86_64 \
+            $base/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'SUMS'
+          c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy-x86_64.AppImage
+          15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724  linuxdeploy-plugin-qt-x86_64.AppImage
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          SUMS
+          chmod +x *.AppImage
+
+      - name: Create AppImage
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="git-${GITHUB_SHA::7}"
+          fi
+          export QMAKE=qmake6
+          export LDAI_RUNTIME_FILE="$PWD/tools-bin/runtime-x86_64"
+          export LDAI_OUTPUT="rsci-viewer-$version-x86_64.AppImage"
+          DESTDIR="$PWD/AppDir" cmake --install build
+          tools-bin/linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage
+          ls -l "$LDAI_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rsci-viewer-appimage
+          path: rsci-viewer-*.AppImage
+          if-no-files-found: error
+
+  # A machine without Qt shows whether everything needed is inside the AppImage.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: rsci-viewer-appimage
+      - name: Run it with simulated input
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1 libopengl0
+          chmod +x rsci-viewer-*.AppImage
+          python3 tools/rsci_sim.py --speed 5 --count 100 &
+          status=0
+          xvfb-run -a timeout 10 ./rsci-viewer-*.AppImage --port 50000 || status=$?
+          # 124: still running when the time was up, so it did not crash
+          test "$status" -eq 124
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rsci-viewer-appimage
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" rsci-viewer-*.AppImage --verify-tag --generate-notes

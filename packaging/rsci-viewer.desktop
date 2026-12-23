@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RSCI Viewer
+GenericName=DRM receiver monitor
+Comment=Show Digital Radio Mondiale receiver status (RSCI over UDP)
+Exec=rsci-viewer
+Icon=rsci-viewer
+Terminal=false
+Categories=HamRadio;Network;
+Keywords=DRM;RSCI;DCP;radio;
+StartupWMClass=rsci-viewer

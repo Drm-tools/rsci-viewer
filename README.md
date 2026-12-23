@@ -13,6 +13,15 @@ Needs CMake 3.19, a C++17 compiler, and Qt 6.2 or later with the Charts module.
     cmake --build build
     ctest --test-dir build
 
+## AppImage
+
+GitHub Actions builds an AppImage for x86-64 Linux (`.github/workflows/appimage.yml`). Every
+push to `main` leaves one under *Actions*; pushing a tag such as `v1.0.0` also puts it in a
+release. It needs a system with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36).
+
+    chmod +x rsci-viewer-*-x86_64.AppImage
+    ./rsci-viewer-*-x86_64.AppImage --port 50000
+
 ## Use
 
     build/rsci-viewer --port 50000
