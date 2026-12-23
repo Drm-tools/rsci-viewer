@@ -2,6 +2,7 @@
 #include "BitReader.h"
 #include "dcp/Crc.h"
 
+#include <QByteArrayList>
 #include <QStringList>
 #include <QtEndian>
 #include <algorithm>
@@ -10,6 +11,8 @@
 
 namespace rsci {
 namespace {
+
+constexpr int NewestMajor = 5; // V4.1.1 to V4.2.1 of TS 102 349
 
 QString num(double v, int digits = 1) { return QString::number(v, 'f', digits); }
 QString ascii(const QByteArray &a)
@@ -26,7 +29,8 @@ QString hex(const QByteArray &a, int max = 24)
 
 QDateTime utcDateTime(const QDate &d, const QTime &t) { return QDateTime(d, t, Qt::UTC); }
 
-std::optional<Gps> decodeGps(const QByteArray &v)
+// `signedMagnitude`: up to RSCI 3.1 the minutes were subtracted from negative degrees.
+std::optional<Gps> decodeGps(const QByteArray &v, bool signedMagnitude)
 {
     if (v.size() < 26)
         return std::nullopt;
@@ -36,14 +40,14 @@ std::optional<Gps> decodeGps(const QByteArray &v)
     const int satellites = int(r.u(8));
     if (satellites != 0xFF)
         g.satellites = satellites;
-    const auto angle = [&r]() -> std::optional<double> {
+    const auto angle = [&r, signedMagnitude]() -> std::optional<double> {
         const int degrees = r.s16();
         const quint32 minutes = r.u(8);
         const quint32 fraction = r.u(16);
         if (minutes == 0xFF)
             return std::nullopt;
-        // The minutes always add, also to negative degrees.
-        return degrees + (minutes + fraction / 65536.0) / 60.0;
+        const double part = (minutes + fraction / 65536.0) / 60.0;
+        return signedMagnitude && degrees < 0 ? degrees - part : degrees + part;
     };
     g.latitude = angle();
     g.longitude = angle();
@@ -104,29 +108,42 @@ std::vector<PilotSymbol> decodePilots(const QByteArray &v)
     return out;
 }
 
-// The x??? tags: NFRAMES (16), N (8), then N times { statistic (8), value }.
+// The x??? tags: number of statistics N (8), NFRAMES (16), then N times { statistic (8), value }.
+// The figures of the standard put N first, but the text describes NFRAMES first, so that
+// order is accepted too if only it makes sense.
 QString statisticsText(const Tag &t)
 {
-    BitReader r(t.value, t.bits);
-    const quint32 frames = r.u(16);
-    const quint32 count = r.u(8);
-    if (count == 0 || t.bits < 24 || (t.bits - 24) % count != 0)
-        return QStringLiteral("statistics, ") + hex(t.value);
-    const int bits = int((t.bits - 24) / count) - 8;
-    QStringList s{QStringLiteral("over %1 frames").arg(frames)};
-    for (quint32 i = 0; i < count; ++i) {
-        const int which = int(r.u(8));
-        const QString name = which == 0 ? QStringLiteral("min") : which == 100 ? QStringLiteral("max")
-            : which == 101 ? QStringLiteral("mean") : which == 102 ? QStringLiteral("std. dev.")
-            : QStringLiteral("%1 %").arg(which);
-        if (bits == 16) {
-            s << QStringLiteral("%1 %2").arg(name, num(r.fixedS(), 2));
-        } else {
-            r.skip(bits);
-            s << QStringLiteral("%1 (%2 bytes)").arg(name).arg(bits / 8);
+    const bool twoBytes = QByteArrayList{"xdbv", "xwmf", "xwmm", "xmer", "xdop"}.contains(t.name);
+    for (const bool countFirst : {true, false}) {
+        BitReader r(t.value, t.bits);
+        const quint32 first = r.u(countFirst ? 8 : 16);
+        const quint32 second = r.u(countFirst ? 16 : 8);
+        const quint32 count = countFirst ? first : second;
+        const quint32 frames = countFirst ? second : first;
+        if (t.bits <= 24 || count == 0 || (t.bits - 24) % count != 0)
+            continue;
+        const int bits = int((t.bits - 24) / count) - 8;
+        if (bits <= 0 || bits % 8 != 0 || (twoBytes && bits != 16))
+            continue;
+        QStringList s{QStringLiteral("over %1 frames").arg(frames)};
+        bool plausible = true;
+        for (quint32 i = 0; i < count; ++i) {
+            const int which = int(r.u(8));
+            plausible = plausible && which <= 102;
+            const QString name = which == 0 ? QStringLiteral("min") : which == 100 ? QStringLiteral("max")
+                : which == 101 ? QStringLiteral("mean") : which == 102 ? QStringLiteral("std. dev.")
+                : QStringLiteral("%1 %").arg(which);
+            if (bits == 16) {
+                s << QStringLiteral("%1 %2").arg(name, num(r.fixedS(), 2));
+            } else {
+                r.skip(bits);
+                s << QStringLiteral("%1 (%2 bytes)").arg(name).arg(bits / 8);
+            }
         }
+        if (plausible)
+            return s.join(QStringLiteral(", "));
     }
-    return s.join(QStringLiteral(", "));
+    return QStringLiteral("statistics, ") + hex(t.value);
 }
 
 std::vector<Tag> splitTags(const QByteArray &payload, QStringList &problems)
@@ -165,6 +182,20 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
     f.lostBefore = packet.lostBefore;
     f.tags = splitTags(packet.payload, f.problems);
 
+    // The tags changed over time, so the revision has to be known first. V1.1.1 also
+    // sends *ptr of the MDI ("DMDI") in profiles A and D; RSCI is the one that counts.
+    for (const Tag &t : f.tags) {
+        if (t.name == "*ptr" && t.bits >= 64 && (f.protocol.isEmpty() || t.value.startsWith("RSCI"))) {
+            f.protocol = ascii(t.value.left(4));
+            f.major = qFromBigEndian<quint16>(dcp::bytes(t.value) + 4);
+            f.minor = qFromBigEndian<quint16>(dcp::bytes(t.value) + 6);
+        }
+    }
+    const bool rsci = f.protocol == QLatin1String("RSCI");
+    const std::pair<int, int> revision = rsci ? std::pair(f.major, f.minor) : std::pair(NewestMajor, 0);
+    if (f.major > NewestMajor && rsci)
+        f.problems << QStringLiteral("RSCI revision %1.%2 is newer than this program knows; values may be wrong").arg(f.major).arg(f.minor);
+
     // These change how other tags are read, and the order of tags is not fixed.
     for (const Tag &t : f.tags) {
         if (t.name == "robm" && t.bits == 8 && uchar(t.value[0]) <= 4)
@@ -196,11 +227,9 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
 
         if (n == "*ptr") {
             if (need(64)) {
-                f.protocol = ascii(v.left(4));
                 r.skip(32);
-                f.major = int(r.u(16));
-                f.minor = int(r.u(16));
-                out = QStringLiteral("%1 %2.%3").arg(f.protocol).arg(f.major).arg(f.minor);
+                const int major = int(r.u(16));
+                out = QStringLiteral("%1 %2.%3").arg(ascii(v.left(4))).arg(major).arg(r.u(16));
             }
         } else if (n == "dlfc") {
             if (need(32)) {
@@ -226,10 +255,17 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
                 f.utc.setTimeSpec(Qt::UTC);
             }
         } else if (n == "rgps") {
-            if ((good = bool(f.gps = decodeGps(v))))
+            if ((good = bool(f.gps = decodeGps(v, revision < std::pair(3, 2)))))
                 out = gpsText(*f.gps);
         } else if (n == "ralc") {
-            out = QStringLiteral("flags ") + hex(v);
+            static const char *commands[] = {"cact", "cfre", "cdmo", "cbws", "cbwg", "cser", "crec", "cpro"};
+            QStringList l;
+            for (const char *command : commands)
+                if (r.u(1))
+                    l << QLatin1String(command);
+            out = l.isEmpty() ? QStringLiteral("none") : l.join(QStringLiteral(", "));
+            if (v.size() > 1)
+                out += QStringLiteral(", further flags ") + hex(v.mid(1));
         } else if (n == "rdmo") {
             f.demodulation = out = ascii(v);
         } else if (n == "rfre") {
@@ -281,7 +317,9 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
         } else if (n == "rafs") {
             if (need(48)) {
                 int units = int(r.u(8));
-                const bool partial = units >= 17 && units <= 33; // xHE-AAC: some units unknown
+                // Since 5.0, 17 is added if some xHE-AAC units are unknown. Before, CELP
+                // and HVXC had up to 40 units, and all numbers are meant literally.
+                const bool partial = revision.first >= 5 && units >= 17 && units <= 33;
                 if (partial)
                     units -= 17;
                 units = std::min(units, 40);
@@ -382,15 +420,10 @@ Frame RsciDecoder::decode(const dcp::AfPacket &packet, qint64 nowMs)
                                      f.modeE() ? QStringLiteral("µs") : QStringLiteral("ms"));
                 f.impulse = std::move(p);
             }
-        } else if (n == "rnip" || n == "rnic" || n == "Bint") {
-            // ETSI: 24-bit frequency. Dream: 16-bit integer frequency (and "Bint" for rnic).
-            const bool etsi = (n == "rnip" && t.bits == 40) || (n == "rnic" && t.bits == 56);
-            const bool dream = (n == "rnip" && t.bits == 32) || (n == "Bint" && t.bits == 48);
-            if ((good = etsi || dream)) {
-                double hz = r.s16();
-                if (etsi)
-                    hz += r.u(8) / 256.0;
-                out = QStringLiteral("interferer at %1 Hz").arg(num(hz));
+        } else if (n == "rnip" || n == "rnic") {
+            if ((good = t.bits == (n == "rnip" ? 40u : 56u))) {
+                const int hertz = r.s16();
+                out = QStringLiteral("interferer at %1 Hz").arg(num(hertz + r.u(8) / 256.0));
                 if (n == "rnip") {
                     out += QStringLiteral(", ISR %1 dB").arg(num(r.fixedS()));
                 } else {

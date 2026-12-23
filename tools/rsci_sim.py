@@ -247,6 +247,32 @@ def impulse(ch):
     return fixed(start) + fixed(end) + bytes(out)
 
 
+REVISIONS = {  # *ptr of each published version of TS 102 349
+    "3.0": (3, 0),  # V1.1.1
+    "3.1": (3, 1),  # V1.2.1
+    "3.2": (3, 2),  # V1.3.1
+    "4.0": (4, 0),  # V3.1.1
+    "5.0": (5, 0),  # V4.1.1, V4.1.2, V4.2.1
+}
+
+
+def angle(value, revision):
+    """Degrees, minutes, fraction of a minute, as rgps wants them."""
+    if value < 0 and revision < (3, 2):  # sign and magnitude: degree - minutes / 60
+        degrees, rest = -int(-value), -value - int(-value)
+    else:  # the minutes always add
+        degrees = math.floor(value)
+        rest = value - degrees
+    steps = min(round(rest * 60 * 65536), 60 * 65536 - 1)
+    return struct.pack(">hBH", degrees, steps >> 16, steps & 0xFFFF)
+
+
+def statistics(name, frames, values):
+    """values: (0-100 percentile, 101 mean or 102 standard deviation, encoded value)"""
+    body = bytes([len(values)]) + struct.pack(">H", frames) + b"".join(bytes([s]) + v for s, v in values)
+    return tag(name, body)
+
+
 class Receiver:
     """The settings that RX_CTRL commands change."""
 
@@ -298,7 +324,11 @@ def build(frame, t, ch, a, rx=None):
     n = lambda name, value: tag(name, value if ok else b"")
     clock = time.time()
     c = time.gmtime(clock)
-    out = tag("*ptr", b"RSCI" + struct.pack(">HH", 5, 0)) + tag("dlfc", struct.pack(">I", frame))
+    revision = REVISIONS[a.revision]
+    out = tag("*ptr", b"RSCI" + struct.pack(">HH", *revision))
+    if revision == (3, 0) and rx.profile in "AD":
+        out += tag("*ptr", b"DMDI" + struct.pack(">HH", 0, 0))
+    out += tag("dlfc", struct.pack(">I", frame))
     out += tag("rpro", rx.profile.encode())
     out += tag("fmjd", struct.pack(">II", 40587 + int(clock // 86400), int(clock % 86400 * 10000)))
     out += tag("rinf", b"sim_010100000001") + tag("ract", rx.active)
@@ -306,25 +336,43 @@ def build(frame, t, ch, a, rx=None):
     out += tag("rbw_", struct.pack(">H", rx.bandwidth)) + tag("rser", bytes([rx.service]))
     out += tag("rdbv", b"".join(fixed(38 + ch.fade - (0 if ok else 30) + random.gauss(0, 0.4)) for _ in range(4)))
     out += tag("rsta", bytes([0 if ok else 1] * 4))
-    out += n("rsnr", fixed(ch.snr)) + n("rwmf", fixed(ch.snr - 0.8)) + n("rwmm", fixed(ch.snr - 1.6)) + n("rmer", fixed(ch.snr - 3))
+    if revision >= (3, 2):
+        out += tag("ralc", b"\xff")  # all eight commands
+    if revision >= (4, 0):
+        out += n("rsnr", fixed(ch.snr))
+    out += n("rwmf", fixed(ch.snr - 0.8)) + n("rwmm", fixed(ch.snr - 1.6)) + n("rmer", fixed(ch.snr - 3))
     delay = ch.delay * (0.2 + ch.gain)
     out += n("rdel", b"".join(bytes([p]) + struct.pack(">H", round(delay * f * 256)) for p, f in ((90, 1), (95, 1.25), (99, 1.6))))
     out += n("rdop", struct.pack(">H", round((0.35 + 0.2 * math.sin(t / 5)) * 256)))
     if not mode_e or frame % 2 == 0:
-        bad = [random.random() < max(0, (17 - ch.snr) / 12) for _ in range(10)]
-        out += n("rafs", bytes([10]) + int("".join(str(int(b)) for b in bad) + "0" * 30, 2).to_bytes(5, "big"))
+        bad = [random.random() < max(0, (17 - ch.snr) / 12) for _ in range(a.audio_units)]
+        flags = "".join(str(int(b)) for b in bad).ljust(40, "0")
+        out += n("rafs", bytes([a.audio_units]) + int(flags, 2).to_bytes(5, "big"))
     out += n("robm", bytes(["ABCDE".index(a.mode)]))
     if rx.profile != "B":
         super_frame = 4 if mode_e else 3
         out += n("fac_", fac(frame, mode_e, occupancy)) + n("sdci", b"\x01" + multiplex_body(streams))
         out += tag("sdc_", sdc(frame // super_frame, 70, streams) if ok and frame % super_frame == 0 else b"")
+    if rx.profile in "ADG":
+        out += tag("rpsd", spectrum(ch, a.mode))
+        if revision >= (3, 2):
+            out += n("rpir", impulse(ch))
     if rx.profile in "AD":
-        out += tag("rpsd", spectrum(ch, a.mode)) + n("rpir", impulse(ch))
-        out += tag("rgps", struct.pack(">BBhBHhBHhBBBBHBBHH", 1, 9, 47, 29, 0x8000, 19, 2, 0x4000, 110, 0,
-                                       c.tm_hour, c.tm_min, c.tm_sec, c.tm_year, c.tm_mon, c.tm_mday, 0, 0xFFFF))
+        if revision >= (3, 2):
+            hertz = struct.pack(">hB", 1000, 0x80)
+            out += n("rnic", b"" if mode_e else hertz + fixed(6) + fixed(-20.5))
+            out += n("rnip", b"" if mode_e else hertz + fixed(-9.5))
+        out += tag("rgps", bytes([1, 9]) + angle(a.latitude, revision) + angle(a.longitude, revision)
+                   + struct.pack(">hBBBBHBBHH", 110, 0, c.tm_hour, c.tm_min, c.tm_sec, c.tm_year, c.tm_mon, c.tm_mday, 0, 0xFFFF))
         if ok:
             for i, (x, y) in enumerate(streams):
                 out += tag("str%d" % i, random.randbytes(x + y))
+    if rx.profile == "G":
+        three = lambda low, mean, high: [(0, low), (101, mean), (100, high)]
+        out += statistics("xmer", 25, three(fixed(ch.snr - 6), fixed(ch.snr - 3), fixed(ch.snr - 1)))
+        out += statistics("xdbv", 25, three(fixed(30), fixed(35.5), fixed(40)))
+        out += statistics("xpsd", 25, three(*(spectrum(ch, a.mode) for _ in range(3))))
+        out += tag("rsst", struct.pack(">HHHH", 25, 24, 23, 8)) + tag("rast", struct.pack(">HH", 250, 240))
     if rx.profile == "D":
         out += n("rpil", pilots(ch, a.mode))
     return out
@@ -337,7 +385,11 @@ def main():
     p.add_argument("--port", type=int, default=50000)
     p.add_argument("--control-port", type=int, help="receive RX_CTRL commands on this port")
     p.add_argument("--mode", choices="ABCDE", default="B", help="robustness mode")
-    p.add_argument("--profile", choices="ABCD", default="D", help="RSCI profile")
+    p.add_argument("--profile", choices="ABCDG", default="D", help="RSCI profile")
+    p.add_argument("--revision", choices=REVISIONS, default="5.0", help="RSCI revision")
+    p.add_argument("--audio-units", type=int, default=10, help="audio units per super frame, up to 40")
+    p.add_argument("--latitude", type=float, default=47.4917)
+    p.add_argument("--longitude", type=float, default=19.0375)
     p.add_argument("--pft", action="store_true", help="send PFT fragments instead of whole AF packets")
     p.add_argument("--fec", type=int, default=0, metavar="M", help="with --pft: allow the loss of M fragments per packet")
     p.add_argument("--mtu", type=int, default=1400, help="largest fragment including its header")
@@ -347,6 +399,12 @@ def main():
     p.add_argument("--start", type=float, default=0, help="start time of the simulated channel in seconds")
     a = p.parse_args()
 
+    if a.mode == "E" and REVISIONS[a.revision] < (4, 0):
+        p.error("mode E needs --revision 4.0 or later")
+    if a.profile == "G" and REVISIONS[a.revision] < (3, 2):
+        p.error("profile G needs --revision 3.2 or later")
+    if not 1 <= a.audio_units <= 40:
+        p.error("--audio-units must be 1 to 40")
     if a.mtu < 64:
         p.error("--mtu must be at least 64")
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

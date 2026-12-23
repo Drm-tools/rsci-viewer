@@ -59,8 +59,7 @@ ControlView::ControlView(QWidget *parent) : QWidget(parent)
     m_demodulation = new QComboBox;
     for (const auto &[type, name] : std::initializer_list<std::pair<const char *, QString>>{
              {"drm_", tr("DRM30, modes A to D")}, {"drm+", tr("DRM+, mode E")}, {"am__", tr("AM")}, {"usb_", tr("USB")},
-             {"lsb_", tr("LSB")}, {"sam_", tr("Synchronous AM")}, {"nbfm", tr("Narrow band FM")}, {"wbfm", tr("Wide band FM")},
-             {"fm__", tr("FM, Dream only")}})
+             {"lsb_", tr("LSB")}, {"sam_", tr("Synchronous AM")}, {"nbfm", tr("Narrow band FM")}, {"wbfm", tr("Wide band FM")}})
         m_demodulation->addItem(QStringLiteral("%1 (%2)").arg(name, QLatin1String(type)), QByteArray(type));
     auto *demodulate = button(tr("Set"));
     connect(demodulate, &QPushButton::clicked, this, [this] {

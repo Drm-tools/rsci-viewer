@@ -55,7 +55,6 @@ QString tagDescription(const QByteArray &name)
         {"rpir", QStringLiteral("Power impulse response")},
         {"rnic", QStringLiteral("Narrow band interferer (from constellation)")},
         {"rnip", QStringLiteral("Narrow band interferer (from spectrum)")},
-        {"Bint", QStringLiteral("Narrow band interferer (Dream's own tag)")},
         {"rama", QStringLiteral("Encoded analogue-mode audio")},
         // Statistics
         {"xdbv", QStringLiteral("Statistics: received signal strength")},

@@ -183,10 +183,11 @@ private slots:
         QCOMPARE(*f.gps->altitude, 110.5);
     }
 
-    void interfererVariants()
+    void interferers()
     {
         QVERIFY(decode(tag("rnip", "03E880F680")).tags[0].summary.contains("1000.5 Hz, ISR -9.5 dB"));
-        QVERIFY(decode(tag("rnip", "03E8F680")).tags[0].summary.contains("1000.0 Hz, ISR -9.5 dB")); // Dream
+        QVERIFY(decode(tag("rnic", "FC188006001580")).tags[0].summary.contains("-999.5 Hz, INR 6.0 dB, ICR 21.5 dB"));
+        QCOMPARE(decode(tag("rnip", "03E8F680")).problems.size(), 1); // ETSI: 40 bits
     }
 
     void commands_data()
@@ -266,11 +267,102 @@ private slots:
         QCOMPARE(int(f.pilots.size()), symbols);
     }
 
+    // One packet per RSCI revision, i.e. for all seven published versions of TS 102 349.
+    void revisions_data()
+    {
+        QTest::addColumn<int>("major");
+        QTest::addColumn<int>("minor");
+        QTest::addColumn<int>("audioUnits");
+        QTest::newRow("3.0") << 3 << 0 << 10;
+        QTest::newRow("3.1") << 3 << 1 << 10;
+        QTest::newRow("3.2") << 3 << 2 << 10;
+        QTest::newRow("4.0") << 4 << 0 << 20;
+        QTest::newRow("5.0") << 5 << 0 << 6;
+    }
+    void revisions()
+    {
+        QFETCH(int, major);
+        QFETCH(int, minor);
+        QFETCH(int, audioUnits);
+        const QString name = QStringLiteral("rev_%1.%2").arg(major).arg(minor);
+        QStringList files{name};
+        const bool since32 = major > 3 || minor >= 2;
+        if (since32)
+            files << name + "_G";
+        for (const QString &file : files) {
+            DcpDecoder d;
+            const auto out = d.feed(load(file).value(0), 0);
+            QCOMPARE(out.size(), size_t(1));
+            const auto f = rsci::RsciDecoder().decode(out[0], 0);
+            QVERIFY2(f.problems.isEmpty(), qPrintable(f.problems.join("; ")));
+            QCOMPARE(f.protocol, QString("RSCI")); // 3.0 also sends *ptr of the MDI
+            QCOMPARE(f.major, major);
+            QCOMPARE(f.minor, minor);
+            for (const auto &t : f.tags)
+                QVERIFY2(!t.summary.isEmpty() && !t.summary.startsWith("unknown"), qPrintable(t.name + ": " + t.summary));
+            QVERIFY(f.fac->crcOk);
+            QVERIFY(f.sdc->crcOk);
+            QCOMPARE(f.spectrum->db.size(), size_t(85));
+            QCOMPARE(f.impulse.has_value(), since32);
+            QCOMPARE(f.snr.has_value(), major >= 4);
+            if (file.endsWith("_G")) {
+                const auto summary = [&f](const char *tag) {
+                    for (const auto &t : f.tags)
+                        if (t.name == tag)
+                            return t.summary;
+                    return QString();
+                };
+                QCOMPARE(summary("xdbv"), QString("over 25 frames, min 30.00, mean 35.50, max 40.00"));
+                QCOMPARE(summary("xpsd"), QString("over 25 frames, min (85 bytes), mean (85 bytes), max (85 bytes)"));
+                QCOMPARE(summary("rsst"), QString("25 frames, 24 synchronised, 23 FAC OK, 8 SDC OK"));
+            } else {
+                QCOMPARE(f.audioUnits, audioUnits);
+                QVERIFY(std::abs(*f.gps->latitude + 33.25) < 1e-6);
+                QVERIFY(std::abs(*f.gps->longitude + 70.75) < 1e-6);
+            }
+        }
+    }
+
+    void negativeGpsByRevision()
+    {
+        const QByteArray old = tag("*ptr", "5253434900030000");
+        const QByteArray gps = tag("rgps", "FFFF" "FFDE2D0000" "FFB90F0000" "FFFFFF" "FFFFFFFFFFFFFF" "FFFFFFFF"); // -34, 45' and -71, 15'
+        QCOMPARE(*decode(old + gps).gps->latitude, -34.75);
+        QCOMPARE(*decode(tag("*ptr", "5253434900030002") + gps).gps->latitude, -33.25);
+        QCOMPARE(*decode(gps).gps->longitude, -70.75); // without *ptr: as in the newest revision
+    }
+
+    void statisticsHeaderInBothOrders()
+    {
+        const QString expected = "over 25 frames, min 30.00, max 40.00";
+        QCOMPARE(decode(tag("xmer", "020019" "001E00" "642800")).tags[0].summary, expected);
+        QCOMPARE(decode(tag("xmer", "001902" "001E00" "642800")).tags[0].summary, expected);
+        QVERIFY(decode(tag("xmer", "030019" "001E00" "642800")).tags[0].summary.startsWith("statistics"));
+    }
+
+    void newerRevisionIsReported()
+    {
+        const auto f = decode(tag("*ptr", "5253434900060000"));
+        QCOMPARE(f.problems.size(), 1);
+        QVERIFY(f.problems[0].contains("newer"));
+    }
+
+    void commandsByRevision()
+    {
+        namespace c = rsci::control;
+        QCOMPARE(c::definedSince(c::frequency(1)), std::pair(3, 0));
+        QCOMPARE(c::definedSince(c::demodulation("am__")), std::pair(3, 0));
+        QCOMPARE(c::definedSince(c::recordProfile('R', true)), std::pair(3, 1));
+        QCOMPARE(c::definedSince(c::demodulation("usb_")), std::pair(3, 2));
+        QCOMPARE(c::definedSince(c::profile('G')), std::pair(3, 2));
+        QCOMPARE(c::definedSince(c::demodulation("drm+")), std::pair(4, 0));
+    }
+
     // Input comes from the network: whatever arrives must not crash. Run with sanitizers.
     void damagedInput()
     {
         std::mt19937 random(42);
-        for (const char *name : {"af_B", "af_E", "fec_D", "pft_E"}) {
+        for (const char *name : {"af_B", "af_E", "fec_D", "pft_E", "rev_3.0", "rev_3.2_G", "rev_4.0"}) {
             const auto packets = load(name);
             DcpDecoder d;
             rsci::RsciDecoder r;
@@ -302,7 +394,7 @@ private slots:
             noise += char(crc >> 8);
             noise += char(crc);
             rsci::decodeSdc(noise, i & 1);
-            for (const char *t : {"rpil", "rpir", "rpsd", "rgps", "rafs", "xmer", "xpsd", "rdel", "sdci", "time", "fmjd", "rinf"})
+            for (const char *t : {"rpil", "rpir", "rpsd", "rgps", "rafs", "xmer", "xpsd", "ralc", "*ptr", "rdel", "sdci", "time", "fmjd", "rinf"})
                 decode(tag(t, noise.toHex()));
         }
     }

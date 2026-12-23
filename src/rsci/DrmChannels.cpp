@@ -58,7 +58,9 @@ QString audioInfo(BitReader &r, int &shortId)
           << (rate == 1 ? QStringLiteral("12 kHz") : rate == 3 ? QStringLiteral("24 kHz")
                   : rate == 5 ? QStringLiteral("48 kHz") : QStringLiteral("reserved rate"));
     } else {
-        s << QStringLiteral("reserved coding (%1)").arg(coding);
+        // Removed from the DRM standard in 2013, and with it from RSCI 5.0.
+        s << (coding == 1 ? QStringLiteral("CELP (reserved since ES 201 980 V4.1.1)")
+                          : QStringLiteral("HVXC (reserved since ES 201 980 V4.1.1)"));
     }
     s << QStringLiteral("stream %1").arg(stream);
     if (text)

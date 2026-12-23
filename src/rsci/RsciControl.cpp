@@ -30,6 +30,17 @@ Command recordProfile(char profile, bool start)
 }
 Command profile(char profile) { return {"cpro", QByteArray(1, profile)}; }
 
+std::pair<int, int> definedSince(const Command &c)
+{
+    if (c.tag == "cpro")
+        return {3, 2};
+    if (c.tag == "crec" && c.value.startsWith("str"))
+        return {3, 1};
+    if (c.tag == "cdmo" && c.value != "drm_" && c.value != "am__")
+        return c.value == "drm+" ? std::pair(4, 0) : std::pair(3, 2);
+    return {3, 0};
+}
+
 QByteArray packet(const Command &command, quint16 seq, int major, int minor)
 {
     return dcp::afPacket(dcp::tagItem("*ptr", "RSCI" + bigEndian(quint16(major)) + bigEndian(quint16(minor)))

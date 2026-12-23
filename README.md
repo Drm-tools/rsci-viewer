@@ -66,14 +66,28 @@ synchronisation, or that no packets arrived.
 
 `src/dcp` and `src/rsci` need only QtCore and can be used without the GUI.
 
+### RSCI versions
+
+The tags follow ETSI TS 102 349 only; other vendors' variants are not supported. All
+published versions are. The receiver announces its revision
+in `*ptr`, and the tags are read accordingly:
+
+| `*ptr` | ETSI TS 102 349 | Differences that matter here |
+|---|---|---|
+| 3.0 | V1.1.1 (2005) | `rgps`: minutes are subtracted from negative degrees; a second `*ptr` for the MDI |
+| 3.1 | V1.2.1 (2005) | `rgps` as in 3.0 |
+| 3.2 | V1.3.1 (2009) | `rgps`: minutes always add; adds `rpir`, `rnic`, `rnip`, `ralc`, statistics, `cpro` |
+| 4.0 | V3.1.1 (2010) | adds mode E and `rsnr`; `rafs` with up to 40 units (CELP, HVXC) |
+| 5.0 | V4.1.1, V4.1.2, V4.2.1 (2015-2016) | `rafs`: 17 added if some xHE-AAC units are unknown |
+
+`tools/rsci_sim.py --revision 3.0` sends packets of another revision. `tests/data` has one of
+each, from a receiver with negative latitude and longitude.
+
 Known limits and interpretations:
 
-- Statistics tags (`xmer`, `xpsd`, ...) appear only as text under *Tags*. The order of their
-  header fields (NFRAMES, then N) and the 64-bit size of `rsst` are read from a figure that was
-  ambiguous in the text used. Check them against a receiver that sends them (profile G).
-- Dream's `rnip` (32 instead of 40 bits) and its own `Bint` tag are understood.
-- Dream writes `ract` the other way round from ETSI, so *State* can read "deactivated" for a
-  running Dream receiver. Dream also loses the sign of MER values between -1 and 0 dB.
+- Statistics tags (`xmer`, `xpsd`, ...) appear only as text under *Tags*. Their header is N, then
+  NFRAMES as in the figures of the standard; the order that its text suggests is accepted too.
+  `rsst` is read as four 16-bit counters, although its figure gives a length of 32 bits.
 - The text of ETSI TS 102 349 that was used does not say which tags must accompany a command.
-  Like Dream, the viewer sends `*ptr` and the command. `ralc` (allowed commands) is shown as
-  raw flags only and does not disable any command.
+  The viewer sends `*ptr` and the command. `ralc` (allowed commands) is
+  shown under *Tags* but does not disable any command.

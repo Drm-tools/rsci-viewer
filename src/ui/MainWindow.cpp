@@ -494,6 +494,9 @@ void MainWindow::sendCommand(const rsci::control::Command &command, const QStrin
     const QString address = m_receiver.currentAddress().toString();
     const quint16 port = quint16(m_control->port());
     const QString what = tr("%1 (%2) to %3 port %4").arg(QString::fromLatin1(command.tag), text, address).arg(port);
+    if (known && std::pair(m_frame.major, m_frame.minor) < rsci::control::definedSince(command))
+        m_control->log(tr("Note: %1 with this value is not part of RSCI %2.%3, which the receiver uses. It may be ignored.")
+                           .arg(QString::fromLatin1(command.tag)).arg(m_frame.major).arg(m_frame.minor));
     QString error;
     m_control->log(m_receiver.sendToCurrent(port, datagram, &error) ? tr("Sent %1").arg(what) : tr("Could not send %1: %2").arg(what, error));
 }
