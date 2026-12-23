@@ -9,7 +9,8 @@ neither demultiplexed nor decoded: only the sizes of its streams are shown.
 Needs CMake 3.19, a C++17 compiler, and Qt 6.2 or later with the Charts module. The tests
 also need Python 3.9, because the simulator generates their packets during the build.
 
-    sudo apt install cmake g++ qt6-base-dev qt6-charts-dev      # Debian, Ubuntu
+    sudo apt install cmake g++ qt6-base-dev qt6-charts-dev      # Debian, Ubuntu 24.04
+    sudo apt install cmake g++ qt6-base-dev libqt6charts6-dev libqt6opengl6-dev libgl-dev      # Ubuntu 22.04
     cmake -S . -B build
     cmake --build build
     ctest --test-dir build
